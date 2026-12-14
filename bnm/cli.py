@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 import json
 import logging
 import subprocess
@@ -24,8 +27,11 @@ def _run_source(name, fetcher, cfg):
         from .sources import navcen_lnm
         return navcen_lnm.fetch(fetcher, cfg.districts)
     if name == "bnm":
-        from .sources import email_bnm
-        return email_bnm.fetch(cfg)
+        if cfg.bnm_source == "email" or (cfg.bnm_source == "rss" and (cfg.imap_host or cfg.mail_path)):
+            from .sources import email_bnm
+            return email_bnm.fetch(cfg)
+        from .sources import rss_bnm
+        return rss_bnm.fetch(fetcher, cfg)
     raise ValueError(name)
 
 
@@ -62,11 +68,12 @@ def main(argv=None) -> int:
     # Prevent overlapping cron runs
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     lock = open(cfg.cache_dir / "bnm-fetch.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        log.error("another bnm-fetch is running; exiting")
-        return 3
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log.error("another bnm-fetch is running; exiting")
+            return 3
 
     fetcher = CachedFetcher(cfg.cache_dir, cfg.user_agent, cfg.timeout, cfg.request_delay)
     results = []

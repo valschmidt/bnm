@@ -68,3 +68,32 @@ def test_unrelated_points_are_multipoint():
 
 def test_no_positions():
     assert geometry_from_text("No positions here") is None
+
+
+def test_radius_phrase_before_radius_word():
+    g = geometry_from_text("A 500-yard radius safety zone around 42-21.30N 071-03.00W is in effect.")
+    assert g["type"] == "Polygon"
+    assert len(g["coordinates"][0]) == 49
+
+    g2 = geometry_from_text("Maintain a 2 NM radius around 43-04.5N 070-42.1W.")
+    assert g2["type"] == "Polygon"
+    lats = [p[1] for p in g2["coordinates"][0]]
+    assert max(lats) - 43.075 == pytest.approx(3704.0 / 111320, rel=0.01)
+
+
+def test_spelled_out_bounding_box():
+    text = (
+        "THE CAPE COD BAY SLOW ZONE AREA IS BOUNDED BY: "
+        "42 DEGREES 10 MINUTES NORTH, 41 DEGREES 40 MINUTES NORTH, "
+        "069 DEGREES 59 MINUTES WEST, 070 DEGREES 30 MINUTES WEST."
+    )
+    g = geometry_from_text(text)
+    assert g["type"] == "Polygon"
+    ring = g["coordinates"][0]
+    assert len(ring) == 5 and ring[0] == ring[-1]
+    lons = [p[0] for p in ring]
+    lats = [p[1] for p in ring]
+    assert min(lats) == pytest.approx(41 + 40 / 60, abs=1e-5)
+    assert max(lats) == pytest.approx(42 + 10 / 60, abs=1e-5)
+    assert min(lons) == pytest.approx(-(70 + 30 / 60), abs=1e-5)
+    assert max(lons) == pytest.approx(-(69 + 59 / 60), abs=1e-5)

@@ -1,6 +1,6 @@
 # Notices to Mariners Viewer
 
-Fetches U.S. Coast Guard Local Notices to Mariners (LNM) and puts them on a web map you can pan and zoom. Each notice's full text is shown in a popup on its geometry. It also maps Broadcast Notices to Mariners (BNM) received by email.
+Fetches U.S. Coast Guard Local Notices to Mariners (LNM) and Broadcast Notices to Mariners (BNM) and puts them on a web map you can pan and zoom. Each notice's full text is shown in a popup on its geometry.
 
 ![Map of Local Notices to Mariners in New York Harbor: notice markers, construction routes and safety zones over OpenStreetMap with OpenSeaMap seamarks, with category, district and date filters in the side panel](docs/screenshot.png)
 
@@ -14,7 +14,7 @@ cron (every 2 h) → bnm-fetch → <web dir>/index.html, app.js
 ```
 
 - **LNM:** `bnm-fetch` downloads the NAVCEN MSI GeoJSON files (`https://navcen.uscg.gov/sites/default/files/msi/*.geojson`). About 40 files cover every district and LNM category.
-- **BNM:** NAVCEN's BNM search page and RSS feeds can't be read by scripts, so BNMs come from NAVCEN's official GovDelivery email subscriptions. A lab mailbox subscribes to them, and each run reads the recent messages over IMAP (read-only, nothing deleted or marked read) or from a local Maildir/mbox. Positions are parsed from the text: a single position becomes a point, "within N yards of" becomes a circle, "area bounded by" becomes a polygon, and a route becomes a line. `CANCEL AT//DDHHMMZ MON YY` sets the end time, and `CANCEL BNM nnnn-yy` removes the BNM it names. BNMs with no parseable position are listed in the map's side panel.
+- **BNM:** `bnm-fetch` discovers all USCG District and Sector Broadcast Notice to Mariners GovDelivery RSS feeds (`https://public.govdelivery.com/topics/USDHSCG_<id>/feed.rss`) from NAVCEN's RSS subscription page (`https://navcen.uscg.gov/subscribe-email-rss-feeds`), falling back to a built-in catalog of all 43 official BNM feeds if the index page is unreachable. No mailbox or manual subscriptions are required (an optional IMAP/Maildir fallback is still supported). Positions are parsed from the text: a single position becomes a point, "within N yards" / "N-yard radius" becomes a circle, "area bounded by" or spelled-out lat/lon bounds (e.g. Right Whale Slow Zones) becomes a polygon, and a route becomes a line. `CANCEL AT//DDHHMMZ MON YY` sets the end time, and `CANCELLATION/...` / `CANCEL BNM nnnn-yy` / `SUMMARY` cancel blocks remove cancelled BNMs. BNMs with no parseable position are listed in the map's side panel.
 - It normalizes everything into one schema and drops expired notices. It writes GeoJSON and KML, then copies in the static map page.
 - Downloads use conditional GET and are cached in `~/.cache/bnm`. If NAVCEN is down or returns bad data, the last good copy is used and the problem is reported in `manifest.json`. The map shows a warning banner when that happens.
 - Notice data is never committed to git. GitHub holds only the code.
@@ -53,23 +53,15 @@ To update the code:
 git -C /opt/bnm/src pull && /opt/bnm/venv/bin/pip install /opt/bnm/src
 ```
 
-### BNM mailbox
+### BNM feeds (RSS default, optional mailbox)
 
-Broadcast Notices to Mariners are read out over marine radio and listed on NAVCEN's search web page, but that page blocks automated access. The only form a program can use is email: NAVCEN sends each BNM to email subscribers through GovDelivery. To put BNMs on the map you therefore need:
+By default (`bnm_source = "rss"`), `bnm-fetch` pulls Broadcast Notices to Mariners directly from NAVCEN's official GovDelivery RSS feeds for all configured districts — no email account or manual subscriptions are needed. Verify with:
 
-- **an email account** for this tool, plus its login credentials, and
-- **a manual subscription**, made by a person, to the BNM email feed for each Coast Guard district or sector you want on the map. There's no bulk or automated sign-up.
+```bash
+bnm-fetch --only bnm --districts 1 --dry-run -v
+```
 
-Steps:
-
-1. Create a dedicated mailbox, for example `bnm-feed@<lab domain>`, so notices don't mix with anyone's personal mail.
-2. Go to https://www.navcen.uscg.gov/broadcast-notice-to-mariners, follow "Subscribe to BNM e-mail updates", and subscribe the mailbox to the BNM feed for every district or sector you want. Confirm the subscription emails that come back.
-3. Put the mailbox's IMAP server and username in `bnm.toml` (see `bnm.toml.example`), and add `"bnm"` to `sources`. Keep the password in a `chmod 600` file named by `imap_password_file`, or in the `BNM_IMAP_PASSWORD` environment variable, never in the TOML file. If the mail is delivered to the server itself, set `mail_path` to the Maildir or mbox instead.
-4. Check it with `bnm-fetch -c /opt/bnm/bnm.toml --only bnm --dry-run -v`.
-
-The tool only reads the mailbox. Messages are never deleted or marked as read, and only mail from GovDelivery is used.
-
-The parser was written from typical USCG BNM wording, and its tests use synthetic messages. Once real messages arrive, add a few to `tests/` and adjust `bnm/sources/email_bnm.py` if the format differs.
+If you prefer to ingest BNMs from a subscribed mailbox instead, set `bnm_source = "email"` along with `imap_host`/`imap_user` (and `imap_password_file` or `BNM_IMAP_PASSWORD`) or `mail_path` in `bnm.toml`. The tool only reads the mailbox; messages are never deleted or marked as read.
 
 ### Web server
 
@@ -103,16 +95,16 @@ bnm-fetch --out site -v && python -m http.server -d site 8000   # then open http
 ```
 
 Layout:
-- `bnm/sources/` holds the fetchers: `navcen_lnm.py` and `email_bnm.py`.
+- `bnm/sources/` holds the fetchers: `navcen_lnm.py`, `rss_bnm.py`, and `email_bnm.py`.
 - `bnm/normalize.py` maps them to the common schema.
-- `bnm/parse.py` extracts lat/lon from free text. It's used for BNMs and handles the `DD-MM.mmmN`, `DD-MM-SS.sssN` and `DD° MM.m' N` styles.
+- `bnm/parse.py` extracts lat/lon from free text. It's used for BNMs and handles `DD-MM.mmmN`, `DD-MM-SS.sssN`, `DD° MM.m' N`, spelled-out lat/lon bounds, and radius phrases.
 - `bnm/build.py` writes the output.
 - `bnm/web/` is the map page.
 
 ## Status
 
 - **LNM: done.** All districts and categories from NAVCEN's MSI GeoJSON.
-- **BNM: implemented from email, waiting on a mailbox.** The parser has only been tested with synthetic messages. NAVCEN's BNM search scripts and RSS page return HTTP 403 to non-browser clients, which is why the email route is used.
+- **BNM: done via GovDelivery RSS.** Automatically discovers all 43 USCG District and Sector BNM RSS feeds from NAVCEN's RSS page (with a built-in fallback catalog). Optional IMAP/Maildir ingestion remains available in `email_bnm.py`.
 
 Data source: U.S. Coast Guard Navigation Center, https://www.navcen.uscg.gov/msi
 
