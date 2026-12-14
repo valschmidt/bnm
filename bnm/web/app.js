@@ -189,13 +189,15 @@
     }
     clusters.addLayers(pts);
     $("count").textContent = n.toLocaleString();
-    store.set("filters", { q: state.q, district: state.district, cats: [...state.cats], sources: [...state.sources] });
+    const offCats = Object.keys(colorOf).filter((k) => !state.cats.has(k));
+    const offSources = [...document.querySelectorAll("#sources input")].filter((cb) => !cb.checked).map((cb) => cb.value);
+    store.set("filters", { q: state.q, district: state.district, offCats, offSources });
   }
 
   function checkbox(container, value, text, count, color, checked, onChange) {
     const lab = document.createElement("label");
     lab.className = "cb";
-    lab.innerHTML = `<input type="checkbox" ${checked ? "checked" : ""}>` +
+    lab.innerHTML = `<input type="checkbox" value="${esc(value)}" ${checked ? "checked" : ""}>` +
       (color ? `<span class="sw" style="background:${color}"></span>` : "") +
       `<span>${esc(text)}</span><span class="n">${count}</span>`;
     lab.querySelector("input").addEventListener("change", (e) => onChange(value, e.target.checked));
@@ -214,19 +216,19 @@
     const catKeys = Object.keys(cats).sort((a, b) => cats[a].label.localeCompare(cats[b].label));
     catKeys.forEach((k, i) => { colorOf[k] = PALETTE[i % PALETTE.length]; });
 
-    const savedCats = saved.cats ? new Set(saved.cats) : null;
-    const savedSrc = saved.sources ? new Set(saved.sources) : null;
+    const offCats = new Set(saved.offCats || []);
+    const offSrc = new Set(saved.offSources || []);
     const toggle = (set) => (v, on) => { on ? set.add(v) : set.delete(v); render(); };
 
     $("cats").innerHTML = "";
     for (const k of catKeys) {
-      const on = !savedCats || savedCats.has(k);
+      const on = !offCats.has(k);
       if (on) state.cats.add(k);
       checkbox($("cats"), k, cats[k].label, cats[k].n, colorOf[k], on, toggle(state.cats));
     }
     $("sources").innerHTML = "";
     for (const s of Object.keys(sources).sort()) {
-      const on = !savedSrc || savedSrc.has(s);
+      const on = !offSrc.has(s);
       if (on) state.sources.add(s);
       checkbox($("sources"), s, s, sources[s], null, on, toggle(state.sources));
     }

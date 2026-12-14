@@ -19,16 +19,21 @@ ALL_DISTRICTS = [1, 5, 7, 8, 9, 11, 13, 14, 17]
 class Config:
     out: Path = Path("site")
     cache_dir: Path = Path.home() / ".cache" / "bnm"
-    # "lnm" = NAVCEN GeoJSON; "bnm" = Broadcast Notices from a subscribed mailbox
-    sources: List[str] = field(default_factory=lambda: ["lnm"])
+    # "lnm" = NAVCEN GeoJSON; "bnm" = Broadcast Notices (GovDelivery RSS by default, or mailbox)
+    sources: List[str] = field(default_factory=lambda: ["lnm", "bnm"])
     districts: List[int] = field(default_factory=lambda: list(ALL_DISTRICTS))
     request_delay: float = 0.5  # seconds between requests, to be polite to NAVCEN
     timeout: float = 60.0
-    user_agent: str = "bnm-map/0.1 (+notice-to-mariners map)"
+    user_agent: str = "Mozilla/5.0 (compatible; bnm-map/0.1; +https://github.com/valschmidt/bnm)"
     rsync: Optional[str] = None
     archive: Optional[Path] = None
 
-    # --- BNM mailbox (GovDelivery BNM email subscriptions) ---
+    # --- BNM source ("rss" = NAVCEN/GovDelivery RSS feeds; "email" = IMAP/Maildir) ---
+    bnm_source: str = "rss"
+    bnm_max_items_per_feed: int = 25
+    bnm_max_age_days: int = 30  # BNMs with no cancel time expire after this
+
+    # --- Optional BNM mailbox fallback (used when bnm_source = "email" or imap_host/mail_path is set) ---
     # Either IMAP ...
     imap_host: Optional[str] = None
     imap_port: int = 993
@@ -38,7 +43,6 @@ class Config:
     # ... or a local Maildir / mbox the mail is delivered to
     mail_path: Optional[Path] = None
     mail_from: str = "govdelivery"  # only messages whose From contains this
-    bnm_max_age_days: int = 30  # BNMs with no cancel time expire after this
 
     @classmethod
     def load(cls, path: Optional[Path]) -> "Config":

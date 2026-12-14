@@ -35,13 +35,46 @@ PAIR_RE = re.compile(
     r"(?<![\d.])" + _coord("lat", "1,2", "NS") + r"\s*(?:,|/|and)?\s*" + _coord("lon", "1,3", "EW"),
 )
 
+# Spelled-out coordinates (e.g. Right Whale Slow Zones: "42 DEGREES 10 MINUTES NORTH")
+WORD_LAT_RE = re.compile(
+    r"\b(?P<d>\d{1,2})\s*(?:degrees?|deg|°)"
+    r"(?:\s*(?P<m>\d{1,2}(?:\.\d+)?)\s*(?:minutes?|min|')?)?"
+    r"(?:\s*(?P<s>\d{1,2}(?:\.\d+)?)\s*(?:seconds?|sec|\")?)?\s*(?P<h>north|south|n|s)\b",
+    re.I,
+)
+WORD_LON_RE = re.compile(
+    r"\b(?P<d>0?\d{1,3})\s*(?:degrees?|deg|°)"
+    r"(?:\s*(?P<m>\d{1,2}(?:\.\d+)?)\s*(?:minutes?|min|')?)?"
+    r"(?:\s*(?P<s>\d{1,2}(?:\.\d+)?)\s*(?:seconds?|sec|\")?)?\s*(?P<h>east|west|e|w)\b",
+    re.I,
+)
+
 
 def _to_decimal(d: str, m: Optional[str], s: Optional[str], h: str) -> float:
     deg, mins, secs = float(d), float(m or 0), float(s or 0)
     if ("." in d and (m or s)) or mins >= 60 or secs >= 60:
         raise ValueError("bad sexagesimal value")
     val = deg + mins / 60 + secs / 3600
-    return -val if h in "SW" else val
+    return -val if h[0].upper() in "SW" else val
+
+
+def _find_word_coords(text: str) -> Tuple[List[float], List[float]]:
+    lats, lons = [], []
+    for m in WORD_LAT_RE.finditer(text or ""):
+        try:
+            lat = _to_decimal(m.group("d"), m.group("m"), m.group("s"), m.group("h"))
+        except ValueError:
+            continue
+        if abs(lat) <= 90:
+            lats.append(round(lat, 6))
+    for m in WORD_LON_RE.finditer(text or ""):
+        try:
+            lon = _to_decimal(m.group("d"), m.group("m"), m.group("s"), m.group("h"))
+        except ValueError:
+            continue
+        if abs(lon) <= 180:
+            lons.append(round(lon, 6))
+    return lats, lons
 
 
 def find_positions(text: str) -> List[Tuple[float, float]]:
@@ -56,7 +89,22 @@ def find_positions(text: str) -> List[Tuple[float, float]]:
             continue
         if abs(lat) <= 90 and abs(lon) <= 180:
             out.append((round(lon, 6), round(lat, 6)))
-    return out
+    if out:
+        return out
+
+    lats, lons = _find_word_coords(text)
+    if len(lats) == 2 and len(lons) == 2:
+        min_lat, max_lat = min(lats), max(lats)
+        min_lon, max_lon = min(lons), max(lons)
+        return [
+            (min_lon, min_lat),
+            (max_lon, min_lat),
+            (max_lon, max_lat),
+            (min_lon, max_lat),
+        ]
+    if lats and len(lats) == len(lons):
+        return [(lon, lat) for lat, lon in zip(lats, lons)]
+    return []
 
 
 def parse_position(text: str) -> Optional[Tuple[float, float]]:
@@ -70,20 +118,24 @@ _AREA_RE = re.compile(
     re.I,
 )
 _TRACK_RE = re.compile(r"\b(track|route|transit(?:ing)?|line (?:between|from|connecting)|cable|pipeline)\b", re.I)
+_UNIT_PATTERN = r"yards?|yds?|feet|foot|ft|nautical\s*miles?|nm|meters?|metres?|m|kilometers?|km|miles?|statute\s*miles?|mi"
 _RADIUS_RE = re.compile(
-    r"(?:within|radius of|a distance of)\s+(?:a\s+)?(?:radius of\s+)?(?:approximately\s+)?"
-    r"(?P<n>\d+(?:,\d{3})*(?:\.\d+)?)\s*-?\s*"
-    r"(?P<u>yards?|yds?|feet|foot|ft|nautical miles?|nm|NM|meters?|metres?|m|miles?|statute miles?)\b",
+    rf"(?:(?:within|radius of|a distance of)\s+(?:a\s+|an\s+)?(?:radius of\s+)?(?:approximately\s+)?"
+    rf"(?P<n1>\d+(?:,\d{{3}})*(?:\.\d+)?)\s*-?\s*(?P<u1>{_UNIT_PATTERN})\b)"
+    rf"|"
+    rf"(?:(?P<n2>\d+(?:,\d{{3}})*(?:\.\d+)?)\s*-?\s*(?P<u2>{_UNIT_PATTERN})\s+radius\b)",
     re.I,
 )
-_UNIT_M = {"y": 0.9144, "f": 0.3048, "n": 1852.0, "m": 1.0, "mi": 1609.344, "s": 1609.344}
+_UNIT_M = {"y": 0.9144, "f": 0.3048, "n": 1852.0, "m": 1.0, "km": 1000.0, "mi": 1609.344, "s": 1609.344}
 
 
 def _unit_to_m(u: str) -> float:
-    u = u.lower()
+    u = re.sub(r"\s+", " ", u.lower()).strip()
     if u.startswith("nautical") or u == "nm":
         return _UNIT_M["n"]
-    if u.startswith("mile") or u.startswith("statute"):
+    if u.startswith("kilometer") or u == "km":
+        return _UNIT_M["km"]
+    if u.startswith("mile") or u.startswith("statute") or u == "mi":
         return _UNIT_M["mi"]
     if u.startswith("y"):
         return _UNIT_M["y"]
@@ -107,6 +159,7 @@ def circle(lon: float, lat: float, radius_m: float, n: int = 48) -> dict:
 
 def geometry_from_text(text: str) -> Optional[dict]:
     """Best-effort geometry from notice text, or None if no positions found."""
+    paired = bool(PAIR_RE.search(text or ""))
     pts = find_positions(text)
     # Drop consecutive duplicates (positions are often repeated in notices)
     dedup = []
@@ -120,10 +173,18 @@ def geometry_from_text(text: str) -> Optional[dict]:
         lon, lat = pts[0]
         r = _RADIUS_RE.search(text)
         if r:
-            meters = float(r.group("n").replace(",", "")) * _unit_to_m(r.group("u"))
+            raw_n = r.group("n1") or r.group("n2")
+            raw_u = r.group("u1") or r.group("u2")
+            meters = float(raw_n.replace(",", "")) * _unit_to_m(raw_u)
             if 0 < meters <= 100_000:
                 return circle(lon, lat, meters)
         return {"type": "Point", "coordinates": [lon, lat]}
+    # Spelled-out 2-lat + 2-lon bounding box (e.g. Right Whale Slow Zones)
+    if not paired and len(pts) == 4:
+        lats, lons = _find_word_coords(text)
+        if len(lats) == 2 and len(lons) == 2:
+            ring = [list(p) for p in pts] + [list(pts[0])]
+            return {"type": "Polygon", "coordinates": [ring]}
     closed = len(pts) >= 4 and pts[0] == pts[-1]
     if len(pts) >= 3 and (closed or (_AREA_RE.search(text) and not _TRACK_RE.search(text))):
         ring = [list(p) for p in pts]
